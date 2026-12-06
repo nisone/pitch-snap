@@ -4,10 +4,11 @@
 //!
 //!   pitch-snap [--mic NAME]
 //!
-//! NAME is any part of a mic's name or label. Without it: the laptop's built-in mic, or
-//! the default mic if there's none.
+//! NAME is any part of a mic's name or label. Without it: the mic used last time, the
+//! laptop's built-in mic, or the default mic, the first that's there.
 
 mod audio;
+mod settings;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -16,7 +17,8 @@ use audio::{Engine, Mic, Shared};
 use eframe::egui::{
     self, Align, ComboBox, Grid, Layout, RichText, Sense, Slider, Stroke, pos2, vec2,
 };
-use pitch_snap_dsp::{NOTE_NAMES, Reading, Scale};
+use pitch_snap_dsp::{Config, NOTE_NAMES, Reading, Scale};
+use settings::{MAX_RETUNE_MS, Settings};
 
 /// How often the note display refreshes.
 const REFRESH: Duration = Duration::from_millis(33);
@@ -83,8 +85,9 @@ struct App {
 }
 
 impl App {
-    fn new(mic: Option<String>, mics: Vec<Mic>) -> Self {
+    fn new(mic: Option<String>, mics: Vec<Mic>, tuner: Config) -> Self {
         let shared = Arc::new(Shared::default());
+        *lock(&shared.config) = tuner;
         Self {
             engine: Some(Engine::start(mic.clone(), false, shared.clone())),
             shared,
@@ -186,7 +189,7 @@ impl eframe::App for App {
 
                     ui.label("Retune speed");
                     ui.add(
-                        Slider::new(&mut cfg.retune_ms, 0.0..=200.0)
+                        Slider::new(&mut cfg.retune_ms, 0.0..=MAX_RETUNE_MS)
                             .step_by(1.0)
                             .fixed_decimals(0)
                             .suffix(" ms"),
@@ -215,6 +218,11 @@ impl eframe::App for App {
         if restart {
             self.restart();
         }
+        // A slider drag saves at most once per whole ms.
+        if cfg != before || restart {
+            let mic = self.mic.clone();
+            settings::save(&Settings { tuner: cfg, mic });
+        }
     }
 }
 
@@ -231,8 +239,13 @@ fn main() -> eframe::Result {
     // An error here means PipeWire isn't reachable; the window says so when the audio
     // fails to start.
     let mics = audio::mics().unwrap_or_default();
+    let saved = settings::load();
     let mic = match &wanted {
-        None => audio::built_in(&mics),
+        // ponytail: a remembered mic that's unplugged today is replaced by the built-in
+        // one at the next save. Keep it apart from the mic in use if that ever annoys.
+        None => (saved.mic.as_ref())
+            .and_then(|name| mics.iter().find(|m| &m.name == name))
+            .or_else(|| audio::built_in(&mics)),
         Some(wanted) => {
             let found = mics.iter().find(|m| {
                 m.name.to_lowercase().contains(wanted) || m.label.to_lowercase().contains(wanted)
@@ -257,7 +270,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Pitch Snap",
         options,
-        Box::new(|_| Ok(Box::new(App::new(mic, mics)))),
+        Box::new(|_| Ok(Box::new(App::new(mic, mics, saved.tuner)))),
     )
 }
 

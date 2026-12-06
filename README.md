@@ -42,14 +42,17 @@ tuned. Closing the window removes that mic. In the window:
 - **On** switches the correction; off, Pitch Snap passes your voice through untouched.
 - The big note is the one you're nearest. Under it, how far off it you are ("you") and
   what comes out ("tuned"), in cents, also drawn on a strip from 50 flat to 50 sharp.
-- **Mic**: it starts on the laptop's built-in mic (PipeWire's "Digital Microphone" or
-  "Internal Mic"), or the default mic if there's none. Changing it restarts the audio,
-  so an app recording from Pitch Snap may need to pick it again. It never changes your
-  default mic.
+- **Mic**: it starts on the mic you used last, else the laptop's built-in mic
+  (PipeWire's "Digital Microphone" or "Internal Mic"), else the default mic. Changing
+  it restarts the audio, so an app recording from Pitch Snap may need to pick it again.
+  It never changes your default mic.
 - **Key** and **Scale** (chromatic, major, minor): the notes it snaps to.
 - **Retune speed**: 0 ms is the robotic effect; 50–100 ms corrects and keeps slides and
   vibrato.
 - **Hear yourself** plays the tuned voice to your default output.
+
+It remembers the mic, key, scale and retune speed in `~/.config/pitch-snap/settings`.
+It always starts on, with hearing yourself off.
 
 Hearing yourself needs wired headphones. Bluetooth adds about 200 ms, too late to sing
 along to, and laptop speakers feed back into the mic. What you hear is the tuner's 25 ms
