@@ -20,10 +20,32 @@ mic ─▶ pitch detector (YIN) ─▶ nearest note of the scale ─▶ retune g
 ## Status
 
 - [x] Milestone 1: the DSP library (`crates/dsp`) and a tool that tunes a recording.
-- [ ] Milestone 2: PipeWire: a "Pitch Snap" virtual mic any app can pick (Discord, OBS,
-  Audacity, a browser), and a "hear yourself" monitor.
-- [ ] Milestone 3: the window: on/off, key, scale, retune speed, and the note you're
-  singing.
+- [x] Milestone 2: PipeWire (`crates/app`): a "Pitch Snap" virtual mic any app can pick
+  (Discord, OBS, Audacity, a browser), and a "hear yourself" monitor. Command line for
+  now.
+- [ ] Milestone 3: the window: on/off, key, scale, retune speed, mic picker, and the note
+  you're singing.
+
+## Use
+
+Needs PipeWire with WirePlumber. To build: Rust (edition 2024), PipeWire development
+headers and clang (`sudo dnf install pipewire-devel clang` on Fedora).
+
+```sh
+cargo install --path crates/app
+pitch-snap A minor 0             # key, scale, retune speed (ms); Ctrl-C stops
+pitch-snap A minor 0 --monitor   # also hear yourself on the default output
+pitch-snap --mics                # the mics there are
+pitch-snap --mic stereo          # tune another mic: any part of its name or description
+```
+
+While it runs, pick **Pitch Snap** as the microphone in the app you want tuned. It tunes
+the laptop's built-in mic (PipeWire's "Digital Microphone" or "Internal Mic"), or the
+system default mic if there is none. It doesn't change your default mic.
+
+Hearing yourself needs wired headphones. Bluetooth adds about 200 ms, too late to sing
+along to, and laptop speakers feed back into the mic. What you hear is the tuner's 25 ms
+late, plus PipeWire's buffers.
 
 ## Try it on a recording
 

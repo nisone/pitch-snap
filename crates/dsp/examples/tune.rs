@@ -12,27 +12,15 @@
 use std::error::Error;
 use std::io::{Read, Write};
 
-use pitch_snap_dsp::{Config, NOTE_NAMES, Scale, Tuner};
+use pitch_snap_dsp::{Config, Scale, Tuner};
 
 const SAMPLE_RATE: u32 = 48_000;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str);
-    let key = match arg(0) {
-        None => 0,
-        Some(k) => NOTE_NAMES
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(k))
-            .ok_or(format!("unknown key {k}: one of {}", NOTE_NAMES.join(" ")))?
-            as u8,
-    };
-    let scale = match arg(1) {
-        None | Some("chromatic") => Scale::Chromatic,
-        Some("major") => Scale::Major,
-        Some("minor") => Scale::Minor,
-        Some(s) => return Err(format!("unknown scale {s}: chromatic, major or minor").into()),
-    };
+    let key = arg(0).map_or(Ok(0), pitch_snap_dsp::key)?;
+    let scale = arg(1).map_or(Ok(Scale::Chromatic), str::parse)?;
     let retune_ms = arg(2).map_or(Ok(0.0), str::parse::<f32>)?;
 
     let mut bytes = Vec::new();

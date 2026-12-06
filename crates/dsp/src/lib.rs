@@ -33,6 +33,27 @@ pub enum Scale {
     Minor,
 }
 
+impl std::str::FromStr for Scale {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "chromatic" => Ok(Self::Chromatic),
+            "major" => Ok(Self::Major),
+            "minor" => Ok(Self::Minor),
+            _ => Err(format!("unknown scale {s}: chromatic, major or minor")),
+        }
+    }
+}
+
+/// The pitch class of a note name (`C`, `C#` … `B`, any case), as `Config::key` takes it.
+pub fn key(name: &str) -> Result<u8, String> {
+    (NOTE_NAMES.iter())
+        .position(|n| n.eq_ignore_ascii_case(name))
+        .map(|i| i as u8)
+        .ok_or_else(|| format!("unknown key {name}: one of {}", NOTE_NAMES.join(" ")))
+}
+
 impl Scale {
     /// The scale's notes, semitones above its key.
     fn steps(self) -> &'static [i32] {

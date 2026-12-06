@@ -1,3 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/dsp"]
+members = ["crates/dsp", "crates/app"]
+
+# The tuner runs on PipeWire's real-time thread. Unoptimised it needs most of a core, and
+# the kernel kills real-time threads that never yield, so debug builds optimise it too.
+[profile.dev.package.pitch-snap-dsp]
+opt-level = 3
