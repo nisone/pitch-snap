@@ -55,6 +55,8 @@ pub fn key(name: &str) -> Result<u8, String> {
 }
 
 impl Scale {
+    pub const ALL: [Self; 3] = [Self::Chromatic, Self::Major, Self::Minor];
+
     /// The scale's notes, semitones above its key.
     fn steps(self) -> &'static [i32] {
         match self {
@@ -73,6 +75,9 @@ pub struct Config {
     /// How long the correction takes to reach the note, ms. 0 snaps at once: the hard,
     /// robotic effect. Around 50–100 corrects while keeping slides and vibrato.
     pub retune_ms: f32,
+    /// Measure but don't correct: the correction glides back to none at the retune
+    /// speed, so switching never clicks, and the reading still shows the nearest note.
+    pub bypass: bool,
 }
 
 /// What the tuner hears and does, for display.
@@ -167,7 +172,11 @@ impl Tuner {
         self.period = period;
         let pitch = 69.0 + 12.0 * (self.sample_rate as f32 / period / 440.0).log2();
         let note = nearest(pitch, self.cfg.key, self.cfg.scale, self.reading.note);
-        let target = note as f32 - pitch;
+        let target = if self.cfg.bypass {
+            0.0
+        } else {
+            note as f32 - pitch
+        };
         let step_ms = 1_000.0 * self.hop as f32 / self.sample_rate as f32;
         let glide = if self.cfg.retune_ms > 0.0 {
             1.0 - (-step_ms / self.cfg.retune_ms).exp()
@@ -260,6 +269,18 @@ mod tests {
         assert!((0.55..0.8).contains(&slow), "{slow}");
         let slower = correction(2_000.0);
         assert!((0.05..0.2).contains(&slower), "{slower}");
+    }
+
+    #[test]
+    fn bypass_measures_without_correcting() {
+        let cfg = Config {
+            bypass: true,
+            ..Config::default()
+        };
+        let (tuner, hz) = tune(cfg, 225.0, 1.0);
+        assert!((hz / 225.0 - 1.0).abs() < 2e-3, "{hz}");
+        let reading = tuner.reading();
+        assert_eq!((reading.note, reading.correction), (Some(57), 0.0));
     }
 
     #[test]

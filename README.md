@@ -21,9 +21,8 @@ mic ─▶ pitch detector (YIN) ─▶ nearest note of the scale ─▶ retune g
 
 - [x] Milestone 1: the DSP library (`crates/dsp`) and a tool that tunes a recording.
 - [x] Milestone 2: PipeWire (`crates/app`): a "Pitch Snap" virtual mic any app can pick
-  (Discord, OBS, Audacity, a browser), and a "hear yourself" monitor. Command line for
-  now.
-- [ ] Milestone 3: the window: on/off, key, scale, retune speed, mic picker, and the note
+  (Discord, OBS, Audacity, a browser), and a "hear yourself" monitor.
+- [x] Milestone 3: the window: on/off, key, scale, retune speed, mic picker, and the note
   you're singing.
 
 ## Use
@@ -33,15 +32,24 @@ headers and clang (`sudo dnf install pipewire-devel clang` on Fedora).
 
 ```sh
 cargo install --path crates/app
-pitch-snap A minor 0             # key, scale, retune speed (ms); Ctrl-C stops
-pitch-snap A minor 0 --monitor   # also hear yourself on the default output
-pitch-snap --mics                # the mics there are
-pitch-snap --mic stereo          # tune another mic: any part of its name or description
+cp crates/app/pitch-snap.desktop ~/.local/share/applications/   # for the app menu
+pitch-snap                # or: pitch-snap --mic usb (any part of a mic's name)
 ```
 
-While it runs, pick **Pitch Snap** as the microphone in the app you want tuned. It tunes
-the laptop's built-in mic (PipeWire's "Digital Microphone" or "Internal Mic"), or the
-system default mic if there is none. It doesn't change your default mic.
+While the window is open, pick **Pitch Snap** as the microphone in the app you want
+tuned. Closing the window removes that mic. In the window:
+
+- **On** switches the correction; off, Pitch Snap passes your voice through untouched.
+- The big note is the one you're nearest. Under it, how far off it you are ("you") and
+  what comes out ("tuned"), in cents, also drawn on a strip from 50 flat to 50 sharp.
+- **Mic**: it starts on the laptop's built-in mic (PipeWire's "Digital Microphone" or
+  "Internal Mic"), or the default mic if there's none. Changing it restarts the audio,
+  so an app recording from Pitch Snap may need to pick it again. It never changes your
+  default mic.
+- **Key** and **Scale** (chromatic, major, minor): the notes it snaps to.
+- **Retune speed**: 0 ms is the robotic effect; 50–100 ms corrects and keeps slides and
+  vibrato.
+- **Hear yourself** plays the tuned voice to your default output.
 
 Hearing yourself needs wired headphones. Bluetooth adds about 200 ms, too late to sing
 along to, and laptop speakers feed back into the mic. What you hear is the tuner's 25 ms

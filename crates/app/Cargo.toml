@@ -2,8 +2,9 @@
 name = "pitch-snap"
 version = "0.1.0"
 edition = "2024"
-description = "Pitch Snap: tunes a mic in real time and offers the result as a virtual mic"
+description = "Pitch Snap: a window that tunes a mic in real time and offers the result as a virtual mic"
 
 [dependencies]
 pitch-snap-dsp = { path = "../dsp" }
 pipewire = { version = "0.10", features = ["v0_3_41"] }
+eframe = "0.35"

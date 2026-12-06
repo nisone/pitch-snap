@@ -34,6 +34,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             key,
             scale,
             retune_ms,
+            bypass: false,
         },
         SAMPLE_RATE,
     );

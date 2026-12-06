@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Pitch Snap
+Comment=Snap your voice to the note, live
+Exec=pitch-snap
+Icon=audio-input-microphone
+Categories=AudioVideo;Audio;

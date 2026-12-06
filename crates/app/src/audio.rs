@@ -1,6 +1,6 @@
-//! The PipeWire side. Captures a mic, tunes it, and plays the result as "Pitch Snap", a
-//! virtual mic any app can record from, and optionally to the default output, so you
-//! hear yourself.
+//! The PipeWire side, on a thread of its own. Captures a mic, tunes it, and plays the
+//! result as "Pitch Snap", a virtual mic any app can record from, and optionally to the
+//! default output, so you hear yourself.
 //!
 //! The capture stream's process callback tunes each block and triggers the playback
 //! streams, which copy it, so all of them run in the same graph cycle (the scheme of
@@ -12,10 +12,10 @@ use std::error::Error;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use pipewire as pw;
-use pitch_snap_dsp::{Config, Tuner};
-use pw::loop_::Signal;
+use pitch_snap_dsp::{Config, Reading, Tuner};
 use pw::properties::properties;
 use pw::spa::buffer::Data;
 use pw::spa::param::audio::{AudioFormat, AudioInfoRaw, MAX_CHANNELS};
@@ -39,7 +39,8 @@ const EPIPE: i32 = 32;
 /// An audio source, as PipeWire names it.
 pub struct Mic {
     pub name: String,
-    pub description: String,
+    /// Its short name ("Digital Microphone") or, without one, its description.
+    pub label: String,
 }
 
 /// The mics there are, Pitch Snap's own excepted.
@@ -75,8 +76,8 @@ pub fn mics() -> Result<Vec<Mic>, Box<dyn Error>> {
                 if props.get("media.class") == Some("Audio/Source") && name != NODE_NAME {
                     found.borrow_mut().push(Mic {
                         name: name.to_owned(),
-                        description: (props.get("node.description"))
-                            .or(props.get("node.nick"))
+                        label: (props.get("node.nick"))
+                            .or(props.get("node.description"))
                             .unwrap_or(name)
                             .to_owned(),
                     });
@@ -91,9 +92,69 @@ pub fn mics() -> Result<Vec<Mic>, Box<dyn Error>> {
 /// The laptop's built-in mic, by the names PipeWire usually gives it.
 pub fn built_in(mics: &[Mic]) -> Option<&Mic> {
     mics.iter().find(|m| {
-        let d = m.description.to_lowercase();
-        d.contains("digital microphone") || d.contains("internal mic")
+        let label = m.label.to_lowercase();
+        label.contains("digital microphone") || label.contains("internal mic")
     })
+}
+
+/// What the window and the audio thread share.
+#[derive(Default)]
+pub struct Shared {
+    /// The tuner's settings. The audio thread picks up changes within a cycle.
+    pub config: Mutex<Config>,
+    /// The tuner's latest reading.
+    pub reading: Mutex<Reading>,
+}
+
+enum Command {
+    Monitor(bool),
+    Quit,
+}
+
+/// The audio, running until dropped.
+pub struct Engine {
+    commands: pw::channel::Sender<Command>,
+    thread: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl Engine {
+    /// Starts tuning `mic` (a node name; `None` for the default mic).
+    pub fn start(mic: Option<String>, monitor: bool, shared: Arc<Shared>) -> Self {
+        let (commands, receiver) = pw::channel::channel();
+        let thread = std::thread::spawn(move || {
+            run(mic.as_deref(), monitor, shared, receiver).map_err(|e| e.to_string())
+        });
+        Self {
+            commands,
+            thread: Some(thread),
+        }
+    }
+
+    /// Plays the tuned voice to the default output, or stops.
+    pub fn set_monitor(&self, on: bool) {
+        let _ = self.commands.send(Command::Monitor(on));
+    }
+
+    /// Why the audio stopped, once, if it has.
+    pub fn error(&mut self) -> Option<String> {
+        if !self.thread.as_ref()?.is_finished() {
+            return None;
+        }
+        match self.thread.take()?.join() {
+            Ok(Ok(())) => Some("the audio stopped".into()),
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some("the audio thread crashed".into()),
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Quit);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// A stream to trigger from another stream's process callback.
@@ -106,7 +167,7 @@ impl Peer {
 
     fn get(&self) -> &Stream {
         // SAFETY: `Stream` is a transparent wrapper over `pw_stream`, and every stream
-        // is created before, and disconnected before the drop of, the listeners that
+        // is created before, and outlives, the listeners and the command handler that
         // hold a `Peer`.
         unsafe { &*self.0.as_ptr().cast::<Stream>() }
     }
@@ -153,8 +214,12 @@ fn samples(d: &mut Data, valid_only: bool) -> &mut [f32] {
 }
 
 /// Tunes the mic's new samples into `block`, for the playback streams to copy. Only the
-/// data thread locks `block`, so the lock is never contended.
-fn tune(capture: &Stream, tuner: &mut Tuner, block: &Mutex<Vec<f32>>) {
+/// data thread locks `block`, so the lock is never contended; the window holds the
+/// shared locks for a moment at most, and a cycle that finds one taken skips it.
+fn tune(capture: &Stream, tuner: &mut Tuner, block: &Mutex<Vec<f32>>, shared: &Shared) {
+    if let Ok(cfg) = shared.config.try_lock() {
+        tuner.set_config(*cfg);
+    }
     let Ok(mut block) = block.try_lock() else {
         return;
     };
@@ -168,6 +233,9 @@ fn tune(capture: &Stream, tuner: &mut Tuner, block: &Mutex<Vec<f32>>) {
         let n = samples.len().min(block.capacity() - start);
         block.extend_from_slice(&samples[..n]);
         tuner.process(&mut block[start..]);
+    }
+    if let Ok(mut reading) = shared.reading.try_lock() {
+        *reading = tuner.reading();
     }
 }
 
@@ -199,31 +267,27 @@ fn report(what: &'static str) -> impl Fn(StreamState) {
     }
 }
 
-/// Tunes `mic` (a node name; `None` for the default mic) until SIGINT or SIGTERM. With
-/// `monitor`, also plays the result to the default output.
-pub fn run(mic: Option<&str>, cfg: Config, monitor: bool) -> Result<(), Box<dyn Error>> {
+fn run(
+    mic: Option<&str>,
+    monitor: bool,
+    shared: Arc<Shared>,
+    commands: pw::channel::Receiver<Command>,
+) -> Result<(), Box<dyn Error>> {
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
-    // Before any other thread exists: signal sources block their signal in the calling
-    // thread only, and PipeWire's data thread inherits that.
-    let _quit = [Signal::INT, Signal::TERM].map(|signal| {
-        let mainloop2 = mainloop.clone();
-        mainloop
-            .loop_()
-            .add_signal_local(signal, move || mainloop2.quit())
-    });
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_rc(None)?;
 
-    let lost = Rc::new(RefCell::new(false));
+    // Why the audio has to stop.
+    let failure: Rc<RefCell<Option<String>>> = Rc::default();
     let _core_listener = core
         .add_listener_local()
         .error({
-            let (mainloop, lost) = (mainloop.clone(), lost.clone());
+            let (mainloop, failure) = (mainloop.clone(), failure.clone());
             move |id, _seq, res, message| {
                 eprintln!("pitch-snap: pipewire error on object {id}: {message} ({res})");
                 if id == pw::core::PW_ID_CORE && res == -EPIPE {
-                    *lost.borrow_mut() = true;
+                    *failure.borrow_mut() = Some("lost the connection to PipeWire".into());
                     mainloop.quit();
                 }
             }
@@ -258,37 +322,38 @@ pub fn run(mic: Option<&str>, cfg: Config, monitor: bool) -> Result<(), Box<dyn 
             *pw::keys::NODE_LATENCY => LATENCY,
         },
     )?;
-    let monitor = monitor
-        .then(|| {
-            StreamBox::new(
-                &core,
-                "pitch-snap-monitor",
-                properties! {
-                    *pw::keys::MEDIA_TYPE => "Audio",
-                    *pw::keys::MEDIA_CATEGORY => "Playback",
-                    *pw::keys::NODE_NAME => "pitch_snap.monitor",
-                    *pw::keys::NODE_DESCRIPTION => "Pitch Snap (hear yourself)",
-                    *pw::keys::NODE_GROUP => GROUP,
-                    *pw::keys::NODE_LINK_GROUP => GROUP,
-                    *pw::keys::NODE_LATENCY => LATENCY,
-                },
-            )
-        })
-        .transpose()?;
+    // Always there, inactive while not wanted, so switching it needs no new stream.
+    let monitor_stream = StreamBox::new(
+        &core,
+        "pitch-snap-monitor",
+        properties! {
+            *pw::keys::MEDIA_TYPE => "Audio",
+            *pw::keys::MEDIA_CATEGORY => "Playback",
+            *pw::keys::NODE_NAME => "pitch_snap.monitor",
+            *pw::keys::NODE_DESCRIPTION => "Pitch Snap (hear yourself)",
+            *pw::keys::NODE_GROUP => GROUP,
+            *pw::keys::NODE_LINK_GROUP => GROUP,
+            *pw::keys::NODE_LATENCY => LATENCY,
+        },
+    )?;
 
     let block = Arc::new(Mutex::new(Vec::with_capacity(MAX_BLOCK)));
-    let peers: Vec<Peer> = std::iter::once(&source)
-        .chain(&monitor)
-        .map(|s| Peer::new(s))
-        .collect();
+    let tuner = Tuner::new(*shared.config.lock().expect("config"), RATE);
+    let peers = [Peer::new(&source), Peer::new(&monitor_stream)];
     let _capture_listener = capture
-        .add_local_listener_with_user_data((Tuner::new(cfg, RATE), block.clone(), peers))
+        .add_local_listener_with_user_data((tuner, block.clone(), peers, shared))
         .state_changed({
-            let report = report("mic");
-            move |_, _, _, new| report(new)
+            let (mainloop, failure) = (mainloop.clone(), failure.clone());
+            move |_, _, _, new| {
+                // Without the mic there's nothing to tune: say why and stop.
+                if let StreamState::Error(e) = new {
+                    *failure.borrow_mut() = Some(format!("can't use that mic: {e}"));
+                    mainloop.quit();
+                }
+            }
         })
-        .process(|capture, (tuner, block, peers)| {
-            tune(capture, tuner, block);
+        .process(|capture, (tuner, block, peers, shared)| {
+            tune(capture, tuner, block, shared);
             for peer in peers.iter() {
                 let _ = peer.get().trigger_process();
             }
@@ -305,31 +370,41 @@ pub fn run(mic: Option<&str>, cfg: Config, monitor: bool) -> Result<(), Box<dyn 
             .register()
     };
     let _source_listener = playback_listener(&source, "virtual mic")?;
-    let _monitor_listener = (monitor.as_ref())
-        .map(|m| playback_listener(m, "monitor"))
-        .transpose()?;
+    let _monitor_listener = playback_listener(&monitor_stream, "monitor")?;
 
     let format = format_param();
     let params = || [Pod::from_bytes(&format).expect("format pod")];
     let flags = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS;
     // Playback first, so it is active before the capture triggers it.
-    for playback in std::iter::once(&source).chain(&monitor) {
-        playback.connect(
-            Direction::Output,
-            None,
-            flags | StreamFlags::TRIGGER,
-            &mut params(),
-        )?;
-    }
+    let trigger = flags | StreamFlags::TRIGGER;
+    source.connect(Direction::Output, None, trigger, &mut params())?;
+    let inactive = if monitor {
+        StreamFlags::empty()
+    } else {
+        StreamFlags::INACTIVE
+    };
+    monitor_stream.connect(Direction::Output, None, trigger | inactive, &mut params())?;
     capture.connect(Direction::Input, None, flags, &mut params())?;
+
+    let _commands = commands.attach(mainloop.loop_(), {
+        let (mainloop, monitor) = (mainloop.clone(), Peer::new(&monitor_stream));
+        move |command| match command {
+            Command::Monitor(on) => {
+                if let Err(e) = monitor.get().set_active(on) {
+                    eprintln!("pitch-snap: monitor: {e}");
+                }
+            }
+            Command::Quit => mainloop.quit(),
+        }
+    });
 
     mainloop.run();
     // Stop processing before the listeners, and the peers they hold, are dropped.
-    for stream in [&capture, &source].into_iter().chain(&monitor) {
+    for stream in [&capture, &source, &monitor_stream] {
         stream.disconnect()?;
     }
-    if *lost.borrow() {
-        return Err("lost the connection to PipeWire".into());
+    match failure.take() {
+        Some(failure) => Err(failure.into()),
+        None => Ok(()),
     }
-    Ok(())
 }
