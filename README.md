@@ -79,3 +79,7 @@ cargo test
 ```
 
 Needs Rust (edition 2024). The DSP crate has no dependencies.
+
+## License
+
+GPL-2.0-or-later. See [LICENSE](LICENSE).

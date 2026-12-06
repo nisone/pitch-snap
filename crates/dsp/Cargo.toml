@@ -2,6 +2,7 @@
 name = "pitch-snap-dsp"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-2.0-or-later"
 description = "Pitch correction for a mono voice: YIN pitch detector, scale snapping, PSOLA pitch shifter"
 
 [dependencies]
